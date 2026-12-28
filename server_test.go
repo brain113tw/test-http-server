@@ -424,6 +424,57 @@ func TestHandlerBodySizeWithinLimit(t *testing.T) {
 	}
 }
 
+// --- タイムアウト ---
+
+func TestHandlerTimeout(t *testing.T) {
+	original := handlerTimeout
+	handlerTimeout = 50 * time.Millisecond
+	defer func() { handlerTimeout = original }()
+
+	for _, target := range []string{"/?sleep=300ms", "/a.json?sleep=300ms&status=200", "/hostname?stress=300ms&cores=1"} {
+		t.Run(target, func(t *testing.T) {
+			start := time.Now()
+			w := doRequest(newRequest(http.MethodGet, target, ""))
+
+			if w.Code != http.StatusServiceUnavailable {
+				t.Errorf("status = %d, want %d", w.Code, http.StatusServiceUnavailable)
+			}
+			if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+				t.Errorf("responded after %s, want about %s", elapsed, handlerTimeout)
+			}
+			if body := w.Body.String(); body != "Timed out after 50ms\n" {
+				t.Errorf("body = %q", body)
+			}
+		})
+	}
+}
+
+func TestHandlerTimeoutNotReached(t *testing.T) {
+	w := doRequest(newRequest(http.MethodGet, "/?sleep=10ms&status=404", ""))
+
+	if w.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusNotFound)
+	}
+	if body := w.Body.String(); !strings.Contains(body, "[Server Generated]") {
+		t.Errorf("unexpected body: %s", body)
+	}
+}
+
+func TestHandlerStreamIgnoresTimeout(t *testing.T) {
+	original := handlerTimeout
+	handlerTimeout = 50 * time.Millisecond
+	defer func() { handlerTimeout = original }()
+
+	w := doRequest(newRequest(http.MethodGet, "/stream?sleep=100ms&count=1&interval=0", ""))
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %d, want %d", w.Code, http.StatusOK)
+	}
+	if !w.Flushed {
+		t.Error("response was not flushed")
+	}
+}
+
 // --- /stream ---
 
 func TestHandlerStream(t *testing.T) {

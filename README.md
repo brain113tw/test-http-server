@@ -12,6 +12,8 @@
 - サーバー側の timestamp を response に入れる
   - sleep させた場合、sleep 後の時刻
 - `/stream` で sleep しながら chunked response を返す
+- 59 秒以内に response を返せない場合 (sleep や stress が長い場合など) は 503 を返す
+  - `/stream` は対象外
 - 環境変数 `HTTP_STATUS_CODE` に数値が設定されていると常にそれを返す
 
 ## container image

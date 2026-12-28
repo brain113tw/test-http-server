@@ -24,6 +24,11 @@ import (
 
 const defaultMaxBodySize = 20 * 1024 * 1024 // 20MB
 
+const writeTimeout = 60 * time.Second
+
+// Respond a bit before writeTimeout. After that, nothing can be sent to the client any more.
+var handlerTimeout = writeTimeout - time.Second
+
 var (
 	version           = "unknown"
 	commit            = "unknown"
@@ -153,8 +158,38 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		log.Warn().Err(err).Msg("Failed to generate request ID")
 	}
 	preProcessLog(r, requestId.String())
-	status := innerHandler(w, r, requestId.String())
+	var status int
+	if strings.HasPrefix(r.RequestURI, "/stream") {
+		// http.TimeoutHandler buffers the whole response, so it can't be used for streaming.
+		status = innerHandler(w, r, requestId.String())
+	} else {
+		status = handleWithTimeout(w, r, requestId.String())
+	}
 	postProcessLog(r, requestId.String(), status, time.Since(start))
+}
+
+// handleWithTimeout runs innerHandler, but responds with 503 if it takes longer than handlerTimeout.
+func handleWithTimeout(w http.ResponseWriter, r *http.Request, requestId string) int {
+	h := http.TimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		innerHandler(w, r, requestId)
+	}), handlerTimeout, fmt.Sprintf("Timed out after %s\n", handlerTimeout))
+
+	// Without this, a client that disconnects early would be logged as 503 as well.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	h.ServeHTTP(rec, r)
+	return rec.status
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
 }
 
 type jsonRequest struct {
@@ -433,7 +468,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       3660 * time.Second,
 		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      writeTimeout,
 		MaxHeaderBytes:    1 << 20,
 	}
 
